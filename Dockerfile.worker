@@ -1,0 +1,21 @@
+FROM python:3.10
+
+WORKDIR /app
+
+# Copy backend code
+COPY linkedin-backend /app
+
+# Copy automation framework
+COPY automation /project/automation
+
+# Install backend dependencies
+COPY linkedin-backend/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Install automation dependencies
+RUN pip install playwright
+
+# Install browser binaries
+RUN playwright install chromium
+
+CMD ["python", "-m", "app.worker"]

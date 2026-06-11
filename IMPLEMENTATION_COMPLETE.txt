@@ -1,0 +1,9 @@
+IMPLEMENTATION STATUS (Single Environment)
+
+This repository has been standardized to a single deployment:
+- docker-compose.yml only (no staging/prod/dev compose files)
+- nginx/nginx.conf only
+
+If you find any remaining references to removed staging/prod/dev artifacts, delete or update them to match:
+- WS route: /api/ws/browser/{token}
+- noVNC route: /novnc/vnc.html

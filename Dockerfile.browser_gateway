@@ -1,0 +1,72 @@
+# Browser Gateway with VNC Remote Login - Playwright + noVNC
+# Supports manual LinkedIn login via remote browser streaming
+
+FROM python:3.11-slim
+
+ENV DISPLAY=:99
+ENV PYTHONUNBUFFERED=1
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    # Display & Window Management
+    xvfb \
+    fluxbox \
+    x11vnc \
+    websockify \
+    novnc \
+    xterm \
+    # Fonts for display rendering
+    xfonts-base \
+    xfonts-100dpi \
+    xfonts-75dpi \
+    liberation-fonts \
+    # Tools
+    curl \
+    wget \
+    x11-utils \
+    xset \
+    # Build dependencies for Python packages
+    build-essential \
+    libpq-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Verify noVNC installation
+RUN test -d /usr/share/novnc || (echo "ERROR: noVNC not found at /usr/share/novnc" && exit 1)
+RUN ls -la /usr/share/novnc/ | head -20
+
+# Create non-root user for security (but use root for VNC server - required for X11)
+RUN useradd -m -s /bin/bash browseruser
+
+# Set working directory
+WORKDIR /app
+
+# Copy requirements first for better caching
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Install Playwright and browsers
+RUN pip install --no-cache-dir playwright
+RUN python -m playwright install chromium
+RUN python -m playwright install-deps chromium
+
+# Copy application code
+COPY . .
+
+# Copy startup script
+COPY start_browser_env.sh /app/start_browser_env.sh
+RUN chmod +x /app/start_browser_env.sh
+
+# Create sessions directory
+RUN mkdir -p /sessions && chmod 755 /sessions
+
+# Expose ports
+EXPOSE 5900 6080 7000
+
+# Health check - test VNC port
+HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=3 \
+    CMD ps aux | grep -E "Xvfb|x11vnc|websockify|uvicorn" | grep -v grep | wc -l | grep -qE "[4-9]|[1-9][0-9]" || exit 1
+
+# Run as root (required for VNC server and X11 display)
+# Start environment and application
+CMD ["/app/start_browser_env.sh"]

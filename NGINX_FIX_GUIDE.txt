@@ -1,0 +1,433 @@
+╔════════════════════════════════════════════════════════════════════════════╗
+║                    NGINX CONFIGURATION FIX SUMMARY                         ║
+║              Split Dev & Prod Configs + API Routing Fixes                  ║
+║                                                                            ║
+║                         Date: March 15, 2026                              ║
+║                    Status: ✅ READY FOR DEPLOYMENT                        ║
+╚════════════════════════════════════════════════════════════════════════════╝
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ISSUE RESOLVED
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+❌ BEFORE:
+   nginx container crash-loop error:
+   
+   nginx: [emerg] cannot load certificate "/etc/letsencrypt/live/boostlinkedin.app/fullchain.pem"
+   
+   Root Cause:
+   • nginx.conf and nginx-staging.conf both included hardcoded SSL certificate paths
+   • /etc/letsencrypt was not mounted into staging container
+   • Nginx failed to start when certificates were missing
+   • Port 3001 became unreachable
+
+✅ AFTER:
+   Two separate nginx configs:
+   
+   • nginx.dev.conf - Development/staging (HTTP only, no SSL)
+   • nginx.prod.conf - Production (HTTPS with SSL)
+   
+   Both configs:
+   • Fix API routing (no path rewriting)
+   • Fix WebSocket Location (/api/ws/browser/ before /api/)
+   • Preserve proper location specificity order
+   • Support all services without breaking
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+FILES CREATED
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+✓ nginx/nginx.dev.conf (NEW)
+  Purpose: Development & staging environment (HTTP only)
+  Size: ~74 lines
+  Port: 80 (localhost:3001 maps to container:80)
+  Features:
+    • No SSL configuration
+    • Proxies to frontend, backend, browser_gateway
+    • WebSocket location BEFORE /api/ location
+    • /api/browser/start-login routes to backend unchanged
+  
+  Container Mapping:
+    Host: http://SERVER_IP:3001/
+    Container: nginx:80 (via port mapping 3001:80)
+    Services:
+      • /api/ws/browser/{token} → browser_gateway:7000/ws/browser/{token}
+      • /api/* → backend:8000/api/* (path preserved)
+      • / → frontend:3000
+
+✓ nginx/nginx.prod.conf (NEW)
+  Purpose: Production environment (HTTPS only)
+  Size: ~152 lines
+  Ports: 80 (HTTP redirect), 443 (HTTPS)
+  Features:
+    • SSL configuration for boostlink.live
+    • Old domain redirect (boostlinkedin.app → boostlink.live)
+    • HTTP → HTTPS redirect
+    • Security headers (X-Frame-Options, X-Content-Type-Options, etc.)
+    • Next.js static asset caching
+    • WebSocket location BEFORE /api/ location
+    • /api/browser/start-login routes to backend unchanged
+  
+  Certificate Paths:
+    • /etc/letsencrypt/live/boostlink.live/fullchain.pem
+    • /etc/letsencrypt/live/boostlink.live/privkey.pem
+  
+  Container Mapping:
+    Host: https://boostlink.live/ (443)
+    Container: nginx:443 (via port mapping)
+    Services:
+      • /api/ws/browser/{token} → browser_gateway:7000/ws/browser/{token}
+      • /api/* → backend:8000/api/* (path preserved)
+      • / → frontend:3000
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+FILES UPDATED
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+✎ docker-compose-staging.yml
+  Changed:
+    FROM: volumes:
+            - ./nginx/nginx-staging.conf:/etc/nginx/nginx.conf
+    TO:   volumes:
+            - ./nginx/nginx.dev.conf:/etc/nginx/nginx.conf
+  
+  Reason:
+    Staging now uses development config with HTTP only
+
+✎ docker-compose.yml
+  Changed:
+    FROM: volumes:
+            - ./nginx/nginx.conf:/etc/nginx/nginx.conf
+    TO:   volumes:
+            - ./nginx/nginx.prod.conf:/etc/nginx/nginx.conf
+  
+  Reason:
+    Production uses production config with HTTPS support
+    (Old nginx.conf contained mixed staging/production configs)
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+API ROUTING FIXES
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+✓ BACKEND API PATH PRESERVATION
+
+  OLD (BROKEN):
+    location /api/ {
+        proxy_pass http://backend:8000/;  # ❌ WRONG: Trailing slash rewrites path
+    }
+    
+    Request: /api/browser/start-login
+    Received by backend: /browser/start-login  ❌
+    Expected by backend: /api/browser/start-login ❌
+
+  NEW (FIXED):
+    location /api/ {
+        proxy_pass http://backend:8000;   # ✓ CORRECT: No trailing slash
+    }
+    
+    Request: /api/browser/start-login
+    Received by backend: /api/browser/start-login ✓
+    Expected by backend: /api/browser/start-login ✓
+
+  Explanation:
+    • Nginx path handling rules:
+      • With trailing slash: http://backend:8000/ + request path
+      • Without trailing slash: http://backend:8000 + full request path
+    • FastAPI router has prefix="/api/browser" expecting full /api/ prefix
+    • Must NOT rewrite the path
+
+
+✓ WEBSOCKET LOCATION SPECIFICITY
+
+  Location Order (IMPORTANT):
+    
+    1. location /api/ws/browser/ { ... }  ← MUST BE FIRST (more specific)
+       Matches: /api/ws/browser/{token}
+       Proxies to: browser_gateway:7000/ws/browser/{token}
+    
+    2. location /api/ { ... }             ← SECOND (less specific)
+       Matches: /api/browser/start-login, /api/campaigns, etc.
+       Proxies to: backend:8000/api/...
+    
+    3. location / { ... }                 ← LAST (least specific)
+       Matches: everything else
+       Proxies to: frontend:3000
+
+  Why Order Matters:
+    Nginx location matching:
+      • /api/ws/browser/ (17 characters) is MORE SPECIFIC than /api/ (5 characters)
+      • Must test more specific patterns first
+      • Otherwise /api/ matches and WebSocket goes to wrong service
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+DEPLOYMENT CHECKLIST
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+FOR STAGING ENVIRONMENT:
+
+  [ ] 1. Verify new nginx.dev.conf exists
+        $ ls -la nginx/nginx.dev.conf
+  
+  [ ] 2. Verify docker-compose-staging.yml uses nginx.dev.conf
+        $ grep "nginx.dev.conf" docker-compose-staging.yml
+  
+  [ ] 3. Stop running staging containers
+        $ docker-compose -f docker-compose-staging.yml down
+  
+  [ ] 4. Start staging with new config
+        $ docker-compose -f docker-compose-staging.yml up -d
+  
+  [ ] 5. Check nginx container is running
+        $ docker ps | grep staging_nginx
+        Should show: boostlink_staging_nginx running
+  
+  [ ] 6. Verify nginx started without errors
+        $ docker logs boostlink_staging_nginx
+        Should NOT show: "cannot load certificate" or "emerg"
+        Should show: "master process started"
+  
+  [ ] 7. Test API endpoint reachability
+        $ curl -X POST http://localhost:3001/api/browser/start-login \
+          -H "Content-Type: application/json" \
+          -H "Authorization: Bearer TEST_TOKEN"
+        Expected: 200 OK (from backend) or proper error response
+  
+  [ ] 8. Verify port 3001 responds
+        $ curl http://localhost:3001/
+        Expected: Frontend page loads
+  
+  [ ] 9. Check Docker network connectivity
+        $ docker exec boostlink_staging_nginx ping backend
+        Expected: Response from backend:8000
+
+
+FOR PRODUCTION ENVIRONMENT:
+
+  [ ] 1. Verify new nginx.prod.conf exists
+        $ ls -la nginx/nginx.prod.conf
+  
+  [ ] 2. Verify SSL certificates exist on production server
+        $ ls -la /etc/letsencrypt/live/boostlink.live/
+        Should have: fullchain.pem, privkey.pem
+  
+  [ ] 3. Verify docker-compose.yml uses nginx.prod.conf
+        $ grep "nginx.prod.conf" docker-compose.yml
+  
+  [ ] 4. Before deployment, backup current nginx config
+        $ cp nginx/nginx.prod.conf nginx/nginx.prod.conf.backup
+  
+  [ ] 5. Deploy to production
+        $ docker-compose down
+        $ docker-compose up -d
+  
+  [ ] 6. Check nginx container is running
+        $ docker ps | grep nginx
+        Should show: linkedin_nginx running
+  
+  [ ] 7. Verify nginx started without errors
+        $ docker logs linkedin_nginx
+        Should NOT show: "cannot load certificate" or "emerg"
+        Should show: "master process started"
+  
+  [ ] 8. Test HTTP → HTTPS redirect
+        $ curl -I http://boostlink.live/
+        Expected: 301 redirect to https://boostlink.live/
+  
+  [ ] 9. Test HTTPS endpoint
+        $ curl -I https://boostlink.live/
+        Expected: 200 OK from frontend
+  
+  [ ] 10. Test old domain redirect
+         $ curl -I https://boostlinkedin.app/
+         Expected: 301 redirect to https://boostlink.live/
+  
+  [ ] 11. Test API over HTTPS
+         $ curl -X POST https://boostlink.live/api/browser/start-login \
+           -H "Content-Type: application/json" \
+           -H "Authorization: Bearer TEST_TOKEN"
+         Expected: 200 OK or proper error from backend
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ROUTING VERIFICATION GUIDE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+DATA FLOW EXAMPLES:
+
+REQUEST 1: REST API Call
+  ─────────────────────────────────────────────────────────────────────────
+
+  Frontend JavaScript:
+    apiFetch("/browser/start-login")  // BASE_URL="/api" prepended
+
+  Full URL:
+    http://localhost:3001/api/browser/start-login
+
+  Nginx Processing:
+    1. Matches location /api/ws/browser/ ?     NO (doesn't start with /api/ws/browser/)
+    2. Matches location /api/ ?                 YES ✓
+    3. proxy_pass http://backend:8000          (no trailing slash)
+    4. Forwards original path unchanged
+
+  Backend Receives:
+    http://backend:8000/api/browser/start-login ✓
+
+  FastAPI Processing:
+    1. Root path not used (app.root_path="/api" only for documentation)
+    2. Router prefix="/api/browser" expects /api/browser prefix
+    3. Extracts route: /start-login
+    4. Calls handler: @router.post("/start-login")
+
+  Response:
+    ✓ Returns session_token or error
+
+
+REQUEST 2: WebSocket Connection
+  ─────────────────────────────────────────────────────────────────────────
+
+  Frontend JavaScript:
+    ${wsProtocol}//${wsHost}/api/ws/browser/${session_token}
+
+  Full URL:
+    ws://localhost:3001/api/ws/browser/abc123xyz
+
+  Nginx Processing:
+    1. Matches location /api/ws/browser/ ?     YES ✓ (more specific)
+    2. proxy_pass http://browser_gateway:7000/ws/browser/
+    3. Request path: /api/ws/browser/{token}
+    4. Stripped prefix: /ws/browser/{token}
+    5. Forwarded to browser_gateway with /ws/browser/ prefix
+
+  Browser Gateway Receives:
+    ws://browser_gateway:7000/ws/browser/abc123xyz ✓
+
+  FastAPI WebSocket Handler:
+    1. Route: @app.websocket("/ws/browser/{session_token}")
+    2. Accepts connection
+    3. Starts browser session for that account
+
+  Response:
+    ✓ WebSocket connection established, browser launches
+
+
+REQUEST 3: Frontend Static Files
+  ─────────────────────────────────────────────────────────────────────────
+
+  Browser Request:
+    http://localhost:3001/
+
+  Nginx Processing:
+    1. Matches location /api/ws/browser/ ?     NO
+    2. Matches location /api/ ?                 NO
+    3. Matches location / ?                     YES ✓
+    4. proxy_pass http://frontend:3000
+
+  Frontend (Next.js) Receives:
+    http://frontend:3000/ ✓
+
+  Response:
+    ✓ Next.js application loads
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+TROUBLESHOOTING GUIDE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+ISSUE: Nginx container crashes with certificate error
+SOLUTION:
+  • Ensure using nginx.dev.conf for staging (no certificates needed)
+  • Ensure using nginx.prod.conf for production (needs /etc/letsencrypt)
+  • Check docker-compose file mounts correct nginx config
+  • Verify /etc/letsencrypt exists on production server
+
+ISSUE: API returns 404
+SOLUTION:
+  • Check nginx.dev.conf has /api/ location WITHOUT trailing slash
+  • Verify WebSocket location /api/ws/browser/ comes BEFORE /api/
+  • Check backend service is running: docker ps | grep backend
+  • Verify backend routes exist: grep -r "def start_login" linkedin-backend/app/
+  • Test directly: curl -v http://backend:8000/api/browser/start-login
+
+ISSUE: WebSocket connection fails
+SOLUTION:
+  • Check nginx location /api/ws/browser/ exists (must be BEFORE /api/)
+  • Verify browser_gateway service is running: docker ps | grep browser_gateway
+  • Check proxy headers: proxy_http_version 1.1, Upgrade, Connection
+  • Verify ports: browser_gateway:7000 is exposed
+  • Test from container: docker exec boostlink_staging_nginx curl -v ws://browser_gateway:7000/ws/browser/test
+
+ISSUE: Frontend loads but API calls fail
+SOLUTION:
+  • Check NEXT_PUBLIC_API_URL env var (should be /api)
+  • Verify frontend service is running on port 3000
+  • Check nginx location / proxies to frontend:3000
+  • Test frontend directly: curl http://frontend:3000/
+
+ISSUE: HTTPS not working in production
+SOLUTION:
+  • Verify certificates exist: ls -la /etc/letsencrypt/live/boostlink.live/
+  • Verify docker-compose.yml mounts /etc/letsencrypt
+  • Check nginx.prod.conf certificate paths match directory
+  • Review nginx logs: docker logs linkedin_nginx
+  • Renew certificates if expired: certbot renew
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+CONFIGURATION SUMMARY
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+STAGING ENVIRONMENT (nginx.dev.conf):
+  ✓ HTTP only (port 80)
+  ✓ No SSL
+  ✓ No certificate dependencies
+  ✓ Proxies to frontend, backend, browser_gateway
+  ✓ WebSocket location before /api/ (specificity order)
+  ✓ API path preserved (no trailing slash rewrite)
+  ✓ Port mapping: 3001:80 (host:container)
+  ✓ Accessible at: http://localhost:3001
+
+PRODUCTION ENVIRONMENT (nginx.prod.conf):
+  ✓ HTTPS on port 443
+  ✓ HTTP on port 80 (redirects to HTTPS)
+  ✓ SSL certificates from /etc/letsencrypt
+  ✓ Domain: boostlink.live
+  ✓ Old domain redirect: boostlinkedin.app → boostlink.live
+  ✓ Proxies to frontend, backend, browser_gateway
+  ✓ WebSocket location before /api/ (specificity order)
+  ✓ API path preserved (no trailing slash rewrite)
+  ✓ Security headers configured
+  ✓ Next.js static caching enabled
+  ✓ Port mapping: 80:80 and 443:443 (host:container)
+  ✓ Accessible at: https://boostlink.live
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+FILES REFERENCE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+nginx/nginx.dev.conf      - Development nginx config (HTTP only)
+nginx/nginx.prod.conf     - Production nginx config (HTTPS)
+docker-compose-staging.yml - Staging environment definition (uses nginx.dev.conf)
+docker-compose.yml        - Production environment definition (uses nginx.prod.conf)
+
+Legacy Files (No Longer Used):
+  nginx/nginx-staging.conf - Previous staging config (replaced by nginx.dev.conf)
+  nginx/nginx.conf (old)   - Previous mixed staging/prod config (replaced)
+
+REVERTING CHANGES (if needed):
+  $ git checkout nginx/nginx-staging.conf
+  $ git checkout nginx/nginx.conf
+  $ git checkout docker-compose-staging.yml
+  $ git checkout docker-compose.yml
+
+MANUAL CLEANUP (optional):
+  Safe to delete old configs after verification:
+  $ rm nginx/nginx-staging.conf
+  $ rm nginx/nginx.conf
+
+╔════════════════════════════════════════════════════════════════════════════╗
+║                       ✅ READY FOR DEPLOYMENT                             ║
+║                                                                            ║
+║  After reviewing this guide, follow deployment checklist above to roll    ║
+║  out changes to staging and then production environments.                  ║
+║                                                                            ║
+║  Questions? See reference_docs/ for detailed architecture documentation.  ║
+╚════════════════════════════════════════════════════════════════════════════╝

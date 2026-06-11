@@ -1,0 +1,191 @@
+name: linkedin
+
+services:
+
+  postgres:
+    image: postgres:15
+    container_name: linkedin_postgres
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - linkedin_network
+
+  backend:
+    build: ./linkedin-backend
+    container_name: linkedin_backend
+    restart: always
+    depends_on:
+      - postgres
+      - redis
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY}
+      # Invite code system control (enable registration requirement)
+      ENABLE_INVITE_CODE: ${ENABLE_INVITE_CODE:-false}
+      INVITE_CODE: ${INVITE_CODE}
+      ENV: ${ENV:-production}
+      WORKER_API_KEY: ${WORKER_API_KEY}
+      APP_VERSION: ${APP_VERSION:-1.0.0}
+      BUILD_ID: ${BUILD_ID:-local}
+      HEADLESS_MODE: ${HEADLESS_MODE:-true}
+      BROWSER_GATEWAY_WS_BASE: ${BROWSER_GATEWAY_WS_BASE:-wss://boostlink.live/api/ws/browser}
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./sessions:/sessions
+    networks:
+    - linkedin_network
+
+  redis:
+    image: redis:7
+    container_name: linkedin_redis
+    restart: always
+    ports:
+      - "6379:6379"
+    networks:
+      - linkedin_network
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Scalable Worker Service
+  # ─────────────────────────────────────────────────────────────────────────────
+  # This is a single worker service that can be scaled to multiple instances.
+  # Workers pull jobs from the shared Redis queue and process campaigns.
+  #
+  # Scaling:
+  #   Start N workers: docker compose up -d --scale worker=N
+  #   Examples:
+  #     docker compose up -d --scale worker=2      # 2 workers
+  #     docker compose up -d --scale worker=5      # 5 workers
+  #     docker compose up -d --scale worker=10     # 10 workers
+  #
+  # All workers are stateless and share:
+  #   - Redis queue (campaigns)
+  #   - PostgreSQL database (state, logs, campaigns)
+  #   - Session storage (./sessions volume)
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  worker:
+    build: ./linkedin-backend
+    # Note: no container_name set — Docker Compose assigns names like "worker_1", "worker_2", etc.
+    restart: always
+    command: python -m app.worker
+    depends_on:
+      - redis
+      - postgres
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://redis:6379/0
+      AUTOMATION_DIR: /project/automation
+      BACKEND_URL: http://backend:8000
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY}
+      ENABLE_INVITE_CODE: ${ENABLE_INVITE_CODE:-false}
+      INVITE_CODE: ${INVITE_CODE}
+      ENV: ${ENV:-production}
+      WORKER_API_KEY: ${WORKER_API_KEY}
+      HEADLESS_MODE: ${HEADLESS_MODE:-true}
+      BROWSER_GATEWAY_URL: ${BROWSER_GATEWAY_URL:-http://browser_gateway:7000}
+      RQ_QUEUES: campaigns
+    volumes:
+      - ./:/project
+      - ./sessions:/sessions
+    networks:
+      - linkedin_network
+
+  scheduler:
+    build: ./linkedin-backend
+    container_name: linkedin_scheduler
+    restart: always
+    command: python -m app.jobs.scheduler_service
+    depends_on:
+      - redis
+      - postgres
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://redis:6379/0
+      ENV: ${ENV:-production}
+    networks:
+      - linkedin_network
+
+  proxy_monitor:
+    build: ./linkedin-backend
+    container_name: linkedin_proxy_monitor
+    restart: always
+    command: python -m app.jobs.proxy_monitor
+    depends_on:
+      - postgres
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      ENV: ${ENV:-production}
+    networks:
+      - linkedin_network
+
+  browser_gateway:
+    build: ./linkedin-backend
+    container_name: linkedin_browser_gateway
+    restart: always
+    command: /start_browser_env.sh
+    depends_on:
+      - redis
+      - postgres
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY}
+      ENV: ${ENV:-production}
+      HEADLESS_MODE: ${HEADLESS_MODE:-false}
+    ports:
+      - "7000:7000"
+      - "6080:6080"
+      - "5900:5900"
+    volumes:
+      - ./sessions:/sessions
+    networks:
+      - linkedin_network
+
+  frontend:
+    build:
+      context: ./linkedin-ui
+      args:
+        BUILD_ID: ${BUILD_ID:-local}
+        NEXT_PUBLIC_API_URL: /api
+    container_name: linkedin_frontend
+    restart: always
+    depends_on:
+      - backend
+    environment:
+      BUILD_ID: ${BUILD_ID:-local}
+      NEXT_PUBLIC_API_URL: /api
+    ports:
+      - "3000:3000"
+    networks:
+      - linkedin_network
+
+  nginx:
+    image: nginx:latest
+    container_name: linkedin_nginx
+    restart: always
+    depends_on:
+      - frontend
+      - backend
+      - browser_gateway
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+    command: ["nginx", "-g", "daemon off;"]
+    networks:
+      - linkedin_network
+volumes:
+  postgres_data:
+
+networks:
+  linkedin_network:

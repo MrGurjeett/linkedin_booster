@@ -1,0 +1,57 @@
+# ============================================================
+# LinkedIn AI Growth Agent — Central Configuration
+# ============================================================
+# Edit this file to control every aspect of the agent's behavior.
+# All modules read from this single file at runtime.
+# ============================================================
+
+# --- Schedule: when each session runs (24-hour format) ------
+schedule:
+  sessions:
+    - name: morning
+      time: "09:30"
+      tasks: [post, like, comment, visit]                 # options: post, like, comment, connect, visit
+    - name: midday
+      time: "12:30"
+      tasks: [like, connect, comment, visit]
+    - name: evening
+      time: "15:22"
+      tasks: [post, like, connect, comment, visit]
+
+# --- Daily limits (across ALL sessions combined) ------------
+# SAFETY GUIDE (to avoid LinkedIn restrictions):
+#   connections : ≤10 (conservative) / ≤15 (moderate) / 20+ (risky)
+#   comments    : ≤20 is generally safe
+#   likes       : ≤25 is generally safe
+#   posts       : 1-2 optimal for reach; 3 is max recommended
+#   profile_visits: ≤25 is generally safe
+daily_limits:
+  posts: 2
+  likes: 15
+  comments: 15
+  connections: 10
+  profile_visits: 15
+
+# --- Per-session caps (max actions in a single session) -----
+per_session:
+  posts: 1
+  likes: 8
+  comments: 5
+  connections: 5
+  profile_visits: 5
+
+# --- Delays between actions (seconds) ----------------------
+delays:
+  min_seconds: 45
+  max_seconds: 150
+
+# --- Target keywords for search-based features -------------
+keywords:
+  - QA Automation
+  - AI Testing
+  - Software Testing
+  - Test Automation
+  - AI Agents
+
+# --- Location filter ----------------------------------------
+location: India

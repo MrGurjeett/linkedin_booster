@@ -1,0 +1,15 @@
+NGINX QUICK REFERENCE (Single Environment)
+
+This repo uses a single Nginx config:
+- nginx/nginx.conf
+
+Key routes:
+- /              -> frontend:3000
+- /api/          -> backend:8000   (strips /api prefix)
+- /ws/browser/   -> browser_gateway:7000/ws/browser/
+- /api/ws/browser/ -> browser_gateway:7000/ws/browser/   (same-origin WS)
+- /novnc/        -> browser_gateway:6080/ (served over HTTPS via nginx)
+
+Sanity checks (server):
+  curl -I https://<domain>/novnc/vnc.html
+  curl -I http://127.0.0.1:6080/vnc.html
